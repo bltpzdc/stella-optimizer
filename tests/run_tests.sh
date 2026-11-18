@@ -1,0 +1,102 @@
+#!/bin/bash
+# Test runner for the stage-2 optimizer.
+#
+# Usage: tests/run_tests.sh          (from the repository root)
+#
+# What it checks:
+#   1. build: CMake configure + build into build/ (BUILD_DIR overridable)
+#   2. for each SIR input: ./stage2 ssa < in > out1  (identity for now),
+#      then ./stage2 ssa < out1 > out2, and out1 must be byte-identical
+#      to out2 (parser + printer are consistent, the pass is idempotent)
+#   3. if the supplied compiler is usable (STELLA_IMAGE or the kit image):
+#        - ./stella ir-check on every output
+#        - ./stella ir-run / ir-run-source on the examples (behavior check)
+#
+# Docker-dependent tests are skipped with a notice when the compiler image
+# is unavailable. Set STELLA_IMAGE to select the image explicitly.
+
+set -euuo pipefail
+
+REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+KIT="$REPO_ROOT/stage-2/stage-2"
+STELLA="$KIT/stella"
+BUILD_DIR="${BUILD_DIR:-$REPO_ROOT/build}"
+TMP="$BUILD_DIR/smoke"
+
+STELLA_IMAGE="${STELLA_IMAGE:-fizruk/stella@sha256:f112c0c2e9d48d5860ecf6ccd1873ce86ff9deb3b714a858a2fbc90753b9de1b}"
+
+passed=0
+failed=0
+
+report() { # report <ok> <name>
+  if [ "$1" -eq 0 ]; then
+    passed=$((passed + 1)); echo "ok   - $2"
+  else
+    failed=$((failed + 1)); echo "FAIL - $2"
+  fi
+}
+
+check() { # check <name> <expected exit> <cmd...>
+  local name=$1 want=$2; shift 2
+  "$@" >/dev/null 2>&1
+  report "$([ $? -eq "$want" ] && echo 0 || echo 1)" "$name"
+}
+
+# --- 1. build -------------------------------------------------------------
+
+cmake -S "$REPO_ROOT" -B "$BUILD_DIR" -G Ninja >/dev/null
+cmake --build "$BUILD_DIR" >/dev/null
+STAGE2="$REPO_ROOT/stage2"
+
+# --- 2. roundtrip ---------------------------------------------------------
+
+mkdir -p "$TMP"
+
+roundtrip() { # roundtrip <name> <input.sir>
+  local name=$1 input=$2
+  local r=0
+  "$STAGE2" ssa < "$input" > "$TMP/$name.1.sir" 2>/dev/null || r=1
+  "$STAGE2" ssa < "$TMP/$name.1.sir" > "$TMP/$name.2.sir" 2>/dev/null || r=1
+  cmp -s "$TMP/$name.1.sir" "$TMP/$name.2.sir" || r=1
+  report "$r" "roundtrip $name"
+}
+
+roundtrip swap    "$KIT/examples/swap.sir"
+roundtrip runtime "$KIT/examples/runtime.sir"
+
+if [ -f "$KIT/input.sir" ]; then
+  roundtrip optimise "$KIT/input.sir"
+else
+  echo "skip - optimise (input.sir missing; generate with: ./stella compile-ir ...)"
+fi
+
+# --- 3. supplied compiler checks ------------------------------------------
+
+if ! docker image inspect "$STELLA_IMAGE" >/dev/null 2>&1; then
+  echo "skip - supplied compiler image not available (STELLA_IMAGE=$STELLA_IMAGE)"
+  # Keep roundtrip results even if docker is missing.
+else
+  cd "$TMP"
+  cp "$KIT/examples/swap.request.json" "$KIT/examples/runtime.request.json" .
+
+  check "ir-check swap"    0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check swap.1.sir
+  check "ir-check runtime" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check runtime.1.sir
+
+  want_swap='{"events":[],"result":{"i64":"-5"}}'
+  got_swap=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run swap.1.sir --request swap.request.json)
+  report "$([ "$got_swap" = "$want_swap" ] && echo 0 || echo 1)" "behavior swap ($got_swap)"
+
+  got_rt=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run runtime.1.sir --request runtime.request.json)
+  report "$(echo "$got_rt" | grep -q '"i64":"16"' && echo 0 || echo 1)" "behavior runtime ($got_rt)"
+
+  if [ -f "$KIT/input.sir" ]; then
+    cp "$KIT/input.interface.json" "$KIT/examples/optimise.request.json" .
+    check "ir-check optimise"    0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check optimise.1.sir
+    check "behavior optimise"    0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run-source optimise.1.sir \
+      --interface input.interface.json --request optimise.request.json
+  fi
+fi
+
+echo
+echo "passed: $passed, failed: $failed"
+[ "$failed" -eq 0 ]

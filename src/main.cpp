@@ -1,0 +1,93 @@
+// stage2 MODE: reads one Stella IR module (SIR) from stdin, writes the result
+// to stdout, diagnostics to stderr. Exit code 0 on success.
+//
+// Mode table (chosen SSA exit: CFG):
+//   ssa             CFG       -> SSA
+//   sccp, dce, cse  SSA       -> SSA
+//   lower-cfg       SSA       -> CFG
+//   pipeline-cfg    CFG       -> CFG
+// The functional modes are out of scope for this project.
+
+#include <iostream>
+#include <string>
+#include <string_view>
+
+#include "stella_opt/ir.hpp"
+#include "stella_opt/sir.hpp"
+
+namespace {
+
+constexpr std::string_view kModes[] = {
+    "ssa",
+    "sccp",
+    "dce",
+    "cse",
+    "lower-cfg",
+    "pipeline-cfg",
+};
+
+bool is_known_mode(std::string_view mode) {
+  for (std::string_view m : kModes)
+    if (mode == m) return true;
+  return false;
+}
+
+void usage(std::ostream& os) {
+  os << "usage: stage2 MODE < input.sir > output.sir\n"
+        "modes: ssa sccp dce cse lower-cfg pipeline-cfg\n";
+}
+
+stella_ir::Module read_module() {
+  std::string text((std::istreambuf_iterator<char>(std::cin)),
+                   std::istreambuf_iterator<char>());
+  if (text.empty())
+    throw stella_ir::ParseError{"empty input: expected a Stella IR module"};
+  return stella_ir::parse_sir(text);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc != 2) {
+    usage(std::cerr);
+    return 2;
+  }
+  const std::string mode = argv[1];
+  if (mode == "lower-functional" || mode == "pipeline-functional") {
+    std::cerr << "stage2: mode '" << mode << "' is not implemented: "
+                 "the chosen SSA exit is CFG\n";
+    return 1;
+  }
+  if (!is_known_mode(mode)) {
+    usage(std::cerr);
+    return 2;
+  }
+
+  stella_ir::Module mod;
+  try {
+    mod = read_module();
+  } catch (const stella_ir::ParseError& e) {
+    std::cerr << "stage2: " << e.message << "\n";
+    return 1;
+  }
+
+  // Passes are applied here, mode by mode. Until implemented, every mode
+  // is the identity transformation (a no-op), which keeps the pipeline
+  // testable end to end.
+  if (mode == "ssa") {
+    // TODO(5.1): build SSA: CFG -> SSA.
+  } else if (mode == "sccp") {
+    // TODO(5.2): sparse conditional constant propagation: SSA -> SSA.
+  } else if (mode == "dce") {
+    // TODO(5.3): dead-code elimination: SSA -> SSA.
+  } else if (mode == "cse") {
+    // TODO(5.4): common-subexpression elimination: SSA -> SSA.
+  } else if (mode == "lower-cfg") {
+    // TODO(5.5): SSA -> CFG (edge copies, critical-edge splitting).
+  } else if (mode == "pipeline-cfg") {
+    // TODO: ssa -> sccp -> cse -> dce -> lower-cfg, or another chosen order.
+  }
+
+  std::cout << stella_ir::print_sir(mod);
+  return 0;
+}

@@ -1,0 +1,16 @@
+#!/bin/sh
+# Launcher for the stage-2 optimizer (task: ./stage2 MODE, IR from stdin, IR to stdout).
+# Resolves its own location, so it works from any directory.
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+BIN="$SCRIPT_DIR/build/stage2"
+
+if [ ! -x "$BIN" ]; then
+  echo "stage2: binary not found: $BIN" >&2
+  echo "stage2: build it with:" >&2
+  echo "  cmake -S \"$SCRIPT_DIR\" -B \"$SCRIPT_DIR/build\" && cmake --build \"$SCRIPT_DIR/build\"" >&2
+  exit 1
+fi
+
+exec "$BIN" "$@"
