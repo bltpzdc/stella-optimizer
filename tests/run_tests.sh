@@ -70,7 +70,25 @@ else
   echo "skip - optimise (input.sir missing; generate with: ./stella compile-ir ...)"
 fi
 
-# --- 3. supplied compiler checks ------------------------------------------
+# --- 3. ssa conversion (CFG -> SSA) ----------------------------------------
+
+ssa_convert() { # ssa_convert <name> <input.cfg.sir>
+  local name=$1 input=$2
+  local r=0
+  cp -f "$input" "$TMP/$name.cfg.sir"
+  "$STAGE2" ssa < "$input" > "$TMP/$name.ssa.sir" 2>/dev/null || r=1
+  "$STAGE2" ssa < "$TMP/$name.ssa.sir" > "$TMP/$name.ssa.idem.sir" 2>/dev/null || r=1
+  cmp -s "$TMP/$name.ssa.sir" "$TMP/$name.ssa.idem.sir" || r=1
+  report "$r" "ssa convert+idempotent $name"
+}
+
+if [ -f "$KIT/input.sir" ]; then
+  ssa_convert optimise "$KIT/input.sir"
+fi
+ssa_convert loop    "$REPO_ROOT/tests/fixtures/loop.cfg.sir"
+ssa_convert nested  "$REPO_ROOT/tests/fixtures/nested.cfg.sir"
+
+# --- 4. supplied compiler checks -------------------------------------------
 
 if ! docker image inspect "$STELLA_IMAGE" >/dev/null 2>&1; then
   echo "skip - supplied compiler image not available (STELLA_IMAGE=$STELLA_IMAGE)"
@@ -95,6 +113,25 @@ else
     check "behavior optimise"    0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run-source optimise.1.sir \
       --interface input.interface.json --request optimise.request.json
   fi
+
+  # SSA outputs: structural validity and unchanged behavior.
+  if [ -f "$KIT/input.sir" ]; then
+    check "ir-check optimise.ssa" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check optimise.ssa.sir
+    check "behavior optimise.ssa" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run-source optimise.ssa.sir \
+      --interface input.interface.json --request optimise.request.json
+  fi
+
+  printf '{"entry":"sum","args":[{"i64":"5"}]}\n' > loop.request.json
+  printf '{"entry":"find","args":[{"i64":"7"}]}\n' > nested.request.json
+
+  check "ir-check loop.cfg"   0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check loop.cfg.sir
+  check "behavior loop.cfg"   0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run loop.cfg.sir --request loop.request.json
+  check "ir-check loop.ssa"   0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check loop.ssa.sir
+  check "behavior loop.ssa"   0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run loop.ssa.sir --request loop.request.json
+  check "ir-check nested.cfg" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check nested.cfg.sir
+  check "behavior nested.cfg" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run nested.cfg.sir --request nested.request.json
+  check "ir-check nested.ssa" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check nested.ssa.sir
+  check "behavior nested.ssa" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run nested.ssa.sir --request nested.request.json
 fi
 
 echo

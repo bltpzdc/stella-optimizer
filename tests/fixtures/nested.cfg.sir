@@ -1,0 +1,25 @@
+stella-ir 1 cfg "stella-ir-base-v1";
+export @find;
+function @find(%key: i64) -> i64 {
+  locals (%i: i64, %v: i64, %c1: bool, %c2: bool);
+  entry ^e;
+  ^e:
+    [%i: i64] = copy(0);
+    [%v: i64] = copy(0);
+    jump ^h;
+  ^h:
+    [%c1: bool] = lt(%i, %key);
+    branch %c1, ^l, ^out;
+  ^l:
+    [%c2: bool] = eq(%i, 3);
+    branch %c2, ^yes, ^no;
+  ^yes:
+    [%v: i64] = copy(42);
+    branch %c1, ^out, ^no;
+  ^no:
+    [%v: i64] = copy(%i);
+    [%i: i64] = add(%i, 1);
+    jump ^h;
+  ^out:
+    return %v;
+}

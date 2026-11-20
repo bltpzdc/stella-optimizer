@@ -1,0 +1,19 @@
+stella-ir 1 cfg "stella-ir-base-v1";
+export @sum;
+function @sum(%n: i64) -> i64 {
+  locals (%i: i64, %acc: i64, %c: bool);
+  entry ^entry;
+  ^entry:
+    [%i: i64] = copy(0);
+    [%acc: i64] = copy(0);
+    jump ^loop;
+  ^loop:
+    [%c: bool] = lt(%i, %n);
+    branch %c, ^body, ^exit;
+  ^body:
+    [%acc: i64] = add(%acc, %i);
+    [%i: i64] = add(%i, 1);
+    jump ^loop;
+  ^exit:
+    return %acc;
+}
