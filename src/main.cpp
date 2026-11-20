@@ -14,6 +14,7 @@
 
 #include "stella_opt/ir.hpp"
 #include "stella_opt/sir.hpp"
+#include "stella_opt/ssa.hpp"
 
 namespace {
 
@@ -75,7 +76,7 @@ int main(int argc, char** argv) {
   // is the identity transformation (a no-op), which keeps the pipeline
   // testable end to end.
   if (mode == "ssa") {
-    // TODO(5.1): build SSA: CFG -> SSA.
+    if (mod.form == stella_ir::Form::Cfg) stella_ir::build_ssa(mod);
   } else if (mode == "sccp") {
     // TODO(5.2): sparse conditional constant propagation: SSA -> SSA.
   } else if (mode == "dce") {
