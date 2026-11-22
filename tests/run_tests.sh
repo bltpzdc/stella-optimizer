@@ -87,6 +87,27 @@ if [ -f "$KIT/input.sir" ]; then
 fi
 ssa_convert loop    "$REPO_ROOT/tests/fixtures/loop.cfg.sir"
 ssa_convert nested  "$REPO_ROOT/tests/fixtures/nested.cfg.sir"
+ssa_convert const   "$REPO_ROOT/tests/fixtures/const.cfg.sir"
+ssa_convert cphi    "$REPO_ROOT/tests/fixtures/cphi.cfg.sir"
+
+# --- 3b. sccp conversion (SSA -> SSA) ---------------------------------------
+
+sccp_convert() { # sccp_convert <name>  (requires $TMP/<name>.ssa.sir)
+  local name=$1
+  local r=0
+  "$STAGE2" sccp < "$TMP/$name.ssa.sir" > "$TMP/$name.sccp.sir" 2>/dev/null || r=1
+  "$STAGE2" sccp < "$TMP/$name.sccp.sir" > "$TMP/$name.sccp.idem.sir" 2>/dev/null || r=1
+  cmp -s "$TMP/$name.sccp.sir" "$TMP/$name.sccp.idem.sir" || r=1
+  report "$r" "sccp convert+idempotent $name"
+}
+
+if [ -f "$KIT/input.sir" ]; then
+  sccp_convert optimise
+fi
+sccp_convert loop
+sccp_convert nested
+sccp_convert const
+sccp_convert cphi
 
 # --- 4. supplied compiler checks -------------------------------------------
 
@@ -132,6 +153,33 @@ else
   check "behavior nested.cfg" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run nested.cfg.sir --request nested.request.json
   check "ir-check nested.ssa" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check nested.ssa.sir
   check "behavior nested.ssa" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run nested.ssa.sir --request nested.request.json
+
+  # SCCP outputs: structural validity and unchanged behavior.
+  if [ -f "$KIT/input.sir" ]; then
+    check "ir-check optimise.sccp" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check optimise.sccp.sir
+    check "behavior optimise.sccp" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run-source optimise.sccp.sir \
+      --interface input.interface.json --request optimise.request.json
+  fi
+
+  printf '{"entry":"f","args":[{"i64":"7"}]}\n' > const.request.json
+  printf '{"entry":"g","args":[{"i64":"1"}]}\n' > cphi.request.json
+
+  check "ir-check loop.sccp"   0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check loop.sccp.sir
+  check "ir-check nested.sccp" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check nested.sccp.sir
+  check "ir-check const.sccp"  0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check const.sccp.sir
+  check "ir-check cphi.sccp"   0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check cphi.sccp.sir
+
+  for pair in \
+      "loop.cfg.sir loop.sccp.sir loop.request.json" \
+      "nested.cfg.sir nested.sccp.sir nested.request.json" \
+      "const.cfg.sir const.sccp.sir const.request.json" \
+      "cphi.cfg.sir cphi.sccp.sir cphi.request.json"; do
+    set -- $pair
+    want=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$1" --request "$3")
+    got=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$2" --request "$3")
+    report "$([ "$got" = "$want" ] && echo 0 || echo 1)" "behavior match $2 ($got)"
+  done
+
 fi
 
 echo
