@@ -16,6 +16,7 @@ add_executable(stage2
   src/sir.cpp
   src/ssa.cpp
   src/sccp.cpp
+  src/dce.cpp
 )
 
 target_include_directories(stage2 PRIVATE include)

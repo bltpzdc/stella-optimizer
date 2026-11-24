@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 
+#include "stella_opt/dce.hpp"
 #include "stella_opt/ir.hpp"
 #include "stella_opt/sccp.hpp"
 #include "stella_opt/sir.hpp"
@@ -80,6 +81,8 @@ int main(int argc, char** argv) {
     if (mod.form == stella_ir::Form::Cfg) stella_ir::build_ssa(mod);
   } else if (mode == "sccp") {
     if (mod.form == stella_ir::Form::Ssa) stella_ir::run_sccp(mod);
+  } else if (mode == "dce") {
+    if (mod.form == stella_ir::Form::Ssa) stella_ir::run_dce(mod);
   } else if (mode == "lower-cfg") {
     // TODO(5.5): SSA -> CFG (edge copies, critical-edge splitting).
   } else if (mode == "pipeline-cfg") {
