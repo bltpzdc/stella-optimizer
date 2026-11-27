@@ -1,0 +1,10 @@
+stella-ir 1 ssa "stella-ir-base-v1";
+export @z;
+function @z(%a: i64) -> i64 {
+  entry ^e;
+  ^e:
+    [%q: i64] = div(6, 0);
+    [%r: i64] = rem(7, 0);
+    [%s: i64] = add(1, 2);
+    return %a;
+}

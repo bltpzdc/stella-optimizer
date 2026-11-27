@@ -109,6 +109,54 @@ sccp_convert nested
 sccp_convert const
 sccp_convert cphi
 
+# --- 3c. dce conversion (SSA -> SSA), plain and after sccp -------------------
+
+dce_convert() { # dce_convert <name>  (requires $TMP/<name>.ssa.sir)
+  local name=$1
+  local r=0
+  "$STAGE2" dce < "$TMP/$name.ssa.sir" > "$TMP/$name.dce.sir" 2>/dev/null || r=1
+  "$STAGE2" dce < "$TMP/$name.dce.sir" > "$TMP/$name.dce.idem.sir" 2>/dev/null || r=1
+  cmp -s "$TMP/$name.dce.sir" "$TMP/$name.dce.idem.sir" || r=1
+  report "$r" "dce convert+idempotent $name"
+}
+
+sccp_dce_convert() { # sccp_dce_convert <name>  (requires $TMP/<name>.ssa.sir)
+  local name=$1
+  local r=0
+  "$STAGE2" sccp < "$TMP/$name.ssa.sir" 2>/dev/null \
+    | "$STAGE2" dce > "$TMP/$name.sccp-dce.sir" 2>/dev/null || r=1
+  "$STAGE2" dce < "$TMP/$name.sccp-dce.sir" > "$TMP/$name.sccp-dce.idem.sir" 2>/dev/null || r=1
+  cmp -s "$TMP/$name.sccp-dce.sir" "$TMP/$name.sccp-dce.idem.sir" || r=1
+  report "$r" "sccp+dce convert+idempotent $name"
+}
+
+if [ -f "$KIT/input.sir" ]; then
+  dce_convert optimise
+  sccp_dce_convert optimise
+fi
+dce_convert loop
+dce_convert nested
+dce_convert const
+dce_convert cphi
+sccp_dce_convert loop
+sccp_dce_convert nested
+sccp_dce_convert const
+sccp_dce_convert cphi
+
+# DCE must keep instructions that may trap (div/rem) even when dead, and drop
+# pure dead ones: add(1, 2) disappears, div(6, 0) and rem(7, 0) survive.
+deaddiv() {
+  local r=0
+  "$STAGE2" dce < "$REPO_ROOT/tests/fixtures/deaddiv.sir" > "$TMP/deaddiv.dce.sir" 2>/dev/null || r=1
+  "$STAGE2" dce < "$TMP/deaddiv.dce.sir" > "$TMP/deaddiv.dce.idem.sir" 2>/dev/null || r=1
+  cmp -s "$TMP/deaddiv.dce.sir" "$TMP/deaddiv.dce.idem.sir" || r=1
+  grep -q "div(6, 0)" "$TMP/deaddiv.dce.sir" || r=1
+  grep -q "rem(7, 0)" "$TMP/deaddiv.dce.sir" || r=1
+  if grep -q "add(1, 2)" "$TMP/deaddiv.dce.sir"; then r=1; fi
+  report "$r" "dce conservatism deaddiv"
+}
+deaddiv
+
 # --- 4. supplied compiler checks -------------------------------------------
 
 if ! docker image inspect "$STELLA_IMAGE" >/dev/null 2>&1; then
@@ -174,6 +222,52 @@ else
       "nested.cfg.sir nested.sccp.sir nested.request.json" \
       "const.cfg.sir const.sccp.sir const.request.json" \
       "cphi.cfg.sir cphi.sccp.sir cphi.request.json"; do
+    set -- $pair
+    want=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$1" --request "$3")
+    got=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$2" --request "$3")
+    report "$([ "$got" = "$want" ] && echo 0 || echo 1)" "behavior match $2 ($got)"
+  done
+
+  # DCE outputs: structural validity and unchanged behavior.
+  if [ -f "$KIT/input.sir" ]; then
+    check "ir-check optimise.dce" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check optimise.dce.sir
+    check "behavior optimise.dce" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run-source optimise.dce.sir \
+      --interface input.interface.json --request optimise.request.json
+  fi
+
+  check "ir-check loop.dce"   0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check loop.dce.sir
+  check "ir-check nested.dce" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check nested.dce.sir
+  check "ir-check const.dce"  0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check const.dce.sir
+  check "ir-check cphi.dce"   0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check cphi.dce.sir
+
+  for pair in \
+      "loop.cfg.sir loop.dce.sir loop.request.json" \
+      "nested.cfg.sir nested.dce.sir nested.request.json" \
+      "const.cfg.sir const.dce.sir const.request.json" \
+      "cphi.cfg.sir cphi.dce.sir cphi.request.json"; do
+    set -- $pair
+    want=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$1" --request "$3")
+    got=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$2" --request "$3")
+    report "$([ "$got" = "$want" ] && echo 0 || echo 1)" "behavior match $2 ($got)"
+  done
+
+  # sccp followed by dce: the combined pipeline stays correct.
+  if [ -f "$KIT/input.sir" ]; then
+    check "ir-check optimise.sccp-dce" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check optimise.sccp-dce.sir
+    check "behavior optimise.sccp-dce" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run-source optimise.sccp-dce.sir \
+      --interface input.interface.json --request optimise.request.json
+  fi
+
+  check "ir-check loop.sccp-dce"   0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check loop.sccp-dce.sir
+  check "ir-check nested.sccp-dce" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check nested.sccp-dce.sir
+  check "ir-check const.sccp-dce"  0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check const.sccp-dce.sir
+  check "ir-check cphi.sccp-dce"   0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check cphi.sccp-dce.sir
+
+  for pair in \
+      "loop.cfg.sir loop.sccp-dce.sir loop.request.json" \
+      "nested.cfg.sir nested.sccp-dce.sir nested.request.json" \
+      "const.cfg.sir const.sccp-dce.sir const.request.json" \
+      "cphi.cfg.sir cphi.sccp-dce.sir cphi.request.json"; do
     set -- $pair
     want=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$1" --request "$3")
     got=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$2" --request "$3")
