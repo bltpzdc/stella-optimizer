@@ -89,6 +89,7 @@ ssa_convert loop    "$REPO_ROOT/tests/fixtures/loop.cfg.sir"
 ssa_convert nested  "$REPO_ROOT/tests/fixtures/nested.cfg.sir"
 ssa_convert const   "$REPO_ROOT/tests/fixtures/const.cfg.sir"
 ssa_convert cphi    "$REPO_ROOT/tests/fixtures/cphi.cfg.sir"
+ssa_convert cse     "$REPO_ROOT/tests/fixtures/cse.cfg.sir"
 
 # --- 3b. sccp conversion (SSA -> SSA) ---------------------------------------
 
@@ -108,6 +109,7 @@ sccp_convert loop
 sccp_convert nested
 sccp_convert const
 sccp_convert cphi
+sccp_convert cse
 
 # --- 3c. dce conversion (SSA -> SSA), plain and after sccp -------------------
 
@@ -156,6 +158,56 @@ deaddiv() {
   report "$r" "dce conservatism deaddiv"
 }
 deaddiv
+
+# --- 3d. cse conversion (SSA -> SSA), plain and after sccp -------------------
+
+cse_convert() { # cse_convert <name>  (requires $TMP/<name>.ssa.sir)
+  local name=$1
+  local r=0
+  "$STAGE2" cse < "$TMP/$name.ssa.sir" > "$TMP/$name.cse.sir" 2>/dev/null || r=1
+  "$STAGE2" cse < "$TMP/$name.cse.sir" > "$TMP/$name.cse.idem.sir" 2>/dev/null || r=1
+  cmp -s "$TMP/$name.cse.sir" "$TMP/$name.cse.idem.sir" || r=1
+  report "$r" "cse convert+idempotent $name"
+}
+
+sccp_cse_convert() { # sccp_cse_convert <name>  (requires $TMP/<name>.ssa.sir)
+  local name=$1
+  local r=0
+  "$STAGE2" sccp < "$TMP/$name.ssa.sir" 2>/dev/null \
+    | "$STAGE2" cse > "$TMP/$name.sccp-cse.sir" 2>/dev/null || r=1
+  "$STAGE2" cse < "$TMP/$name.sccp-cse.sir" > "$TMP/$name.sccp-cse.idem.sir" 2>/dev/null || r=1
+  cmp -s "$TMP/$name.sccp-cse.sir" "$TMP/$name.sccp-cse.idem.sir" || r=1
+  report "$r" "sccp+cse convert+idempotent $name"
+}
+
+if [ -f "$KIT/input.sir" ]; then
+  cse_convert optimise
+  sccp_cse_convert optimise
+fi
+cse_convert loop
+cse_convert nested
+cse_convert const
+cse_convert cphi
+cse_convert cse
+sccp_cse_convert loop
+sccp_cse_convert nested
+sccp_cse_convert const
+sccp_cse_convert cphi
+sccp_cse_convert cse
+
+# CSE must never merge side-effecting instructions: every call/run/runtime
+# in the SSA input of the runtime example survives CSE unchanged.
+cse_conservatism() {
+  local r=0
+  "$STAGE2" ssa < "$KIT/examples/runtime.sir" > "$TMP/rt.ssa.sir" 2>/dev/null || r=1
+  "$STAGE2" cse < "$TMP/rt.ssa.sir" > "$TMP/rt.cse.sir" 2>/dev/null || r=1
+  local a b
+  a=$(grep -cE '= (runtime|run|call) ' "$TMP/rt.ssa.sir")
+  b=$(grep -cE '= (runtime|run|call) ' "$TMP/rt.cse.sir")
+  [ "$a" = "$b" ] || r=1
+  report "$r" "cse conservatism runtime ($a side-effecting kept)"
+}
+cse_conservatism
 
 # --- 4. supplied compiler checks -------------------------------------------
 
@@ -274,6 +326,48 @@ else
     report "$([ "$got" = "$want" ] && echo 0 || echo 1)" "behavior match $2 ($got)"
   done
 
+  # CSE outputs: structural validity and unchanged behavior.
+  if [ -f "$KIT/input.sir" ]; then
+    check "ir-check optimise.cse" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check optimise.cse.sir
+    check "behavior optimise.cse" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run-source optimise.cse.sir \
+      --interface input.interface.json --request optimise.request.json
+    check "ir-check optimise.sccp-cse" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check optimise.sccp-cse.sir
+    check "behavior optimise.sccp-cse" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run-source optimise.sccp-cse.sir \
+      --interface input.interface.json --request optimise.request.json
+  fi
+
+  printf '{"entry":"h","args":[{"i64":"3"},{"i64":"4"}]}\n' > cse.request.json
+
+  check "ir-check loop.cse"   0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check loop.cse.sir
+  check "ir-check nested.cse" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check nested.cse.sir
+  check "ir-check const.cse"  0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check const.cse.sir
+  check "ir-check cphi.cse"   0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check cphi.cse.sir
+  check "ir-check cse.cse"    0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check cse.cse.sir
+
+  for pair in \
+      "loop.cfg.sir loop.cse.sir loop.request.json" \
+      "nested.cfg.sir nested.cse.sir nested.request.json" \
+      "const.cfg.sir const.cse.sir const.request.json" \
+      "cphi.cfg.sir cphi.cse.sir cphi.request.json" \
+      "cse.cfg.sir cse.cse.sir cse.request.json"; do
+    set -- $pair
+    want=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$1" --request "$3")
+    got=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$2" --request "$3")
+    report "$([ "$got" = "$want" ] && echo 0 || echo 1)" "behavior match $2 ($got)"
+  done
+
+  # sccp followed by cse: the combined pipeline stays correct.
+  for pair in \
+      "loop.cfg.sir loop.sccp-cse.sir loop.request.json" \
+      "nested.cfg.sir nested.sccp-cse.sir nested.request.json" \
+      "const.cfg.sir const.sccp-cse.sir const.request.json" \
+      "cphi.cfg.sir cphi.sccp-cse.sir cphi.request.json" \
+      "cse.cfg.sir cse.sccp-cse.sir cse.request.json"; do
+    set -- $pair
+    want=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$1" --request "$3")
+    got=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$2" --request "$3")
+    report "$([ "$got" = "$want" ] && echo 0 || echo 1)" "behavior match $2 ($got)"
+  done
 fi
 
 echo

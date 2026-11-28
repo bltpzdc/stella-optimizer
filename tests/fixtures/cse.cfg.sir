@@ -1,0 +1,11 @@
+stella-ir 1 cfg "stella-ir-base-v1";
+export @h;
+function @h(%a: i64, %b: i64) -> i64 {
+  locals (%x: i64, %y: i64, %z: i64);
+  entry ^entry;
+  ^entry:
+    [%x: i64] = mul(%a, %b);
+    [%y: i64] = mul(%a, %b);
+    [%z: i64] = add(%x, %y);
+    return %z;
+}
