@@ -1,0 +1,18 @@
+stella-ir 1 ssa "stella-ir-base-v1";
+export @f;
+function @f(%dummy: i64) -> i64 {
+  entry ^entry;
+  ^entry:
+    jump ^head;
+  ^head:
+    %i: i64 = phi {^entry: 0, ^body: %j};
+    %j: i64 = phi {^entry: 1, ^body: %i};
+    %k: i64 = phi {^entry: 0, ^body: %k1};
+    [%c: bool] = lt(%k, 10);
+    branch %c, ^body, ^exit;
+  ^body:
+    [%k1: i64] = add(%k, 1);
+    jump ^head;
+  ^exit:
+    return %j;
+}

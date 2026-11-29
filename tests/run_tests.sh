@@ -209,6 +209,67 @@ cse_conservatism() {
 }
 cse_conservatism
 
+# --- 3e. lower-cfg conversion (SSA -> CFG) ------------------------------------
+
+lower_convert() { # lower_convert <name>  (requires $TMP/<name>.ssa.sir)
+  local name=$1
+  local r=0
+  "$STAGE2" lower-cfg < "$TMP/$name.ssa.sir" > "$TMP/$name.lower.sir" 2>/dev/null || r=1
+  "$STAGE2" lower-cfg < "$TMP/$name.lower.sir" > "$TMP/$name.lower.idem.sir" 2>/dev/null || r=1
+  cmp -s "$TMP/$name.lower.sir" "$TMP/$name.lower.idem.sir" || r=1
+  grep -q '^stella-ir 1 cfg ' "$TMP/$name.lower.sir" || r=1
+  if grep -q '= phi {' "$TMP/$name.lower.sir"; then r=1; fi
+  report "$r" "lower-cfg convert+idempotent $name"
+}
+
+if [ -f "$KIT/input.sir" ]; then
+  lower_convert optimise
+fi
+lower_convert loop
+lower_convert nested
+lower_convert const
+lower_convert cphi
+lower_convert cse
+
+# The swap-cycle fixture: edge copies with mutually dependent sources must be
+# sequentialized through a temporary, preserving the parallel assignment.
+swapcyc() {
+  local r=0
+  "$STAGE2" lower-cfg < "$REPO_ROOT/tests/fixtures/swapcyc.sir" > "$TMP/swapcyc.lower.sir" 2>/dev/null || r=1
+  "$STAGE2" lower-cfg < "$TMP/swapcyc.lower.sir" > "$TMP/swapcyc.lower.idem.sir" 2>/dev/null || r=1
+  cmp -s "$TMP/swapcyc.lower.sir" "$TMP/swapcyc.lower.idem.sir" || r=1
+  grep -qE '\[%t[0-9]+: i64\] = copy\(%j\);' "$TMP/swapcyc.lower.sir" || r=1
+  grep -q '\[%j: i64\] = copy(%i);' "$TMP/swapcyc.lower.sir" || r=1
+  grep -qE '\[%i: i64\] = copy\(%t[0-9]+\);' "$TMP/swapcyc.lower.sir" || r=1
+  if grep -q '= phi {' "$TMP/swapcyc.lower.sir"; then r=1; fi
+  report "$r" "lower-cfg swap cycle swapcyc"
+}
+swapcyc
+
+# --- 3f. pipeline (CFG -> SSA -> sccp/dce/cse -> CFG) -------------------------
+
+pipeline_cfg() { # pipeline_cfg <name>  (requires $TMP/<name>.cfg.sir)
+  local name=$1
+  local r=0
+  "$STAGE2" pipeline-cfg < "$TMP/$name.cfg.sir" > "$TMP/$name.pipeline.sir" 2>/dev/null || r=1
+  # The output is CFG, so lowering it again is the identity and the printed
+  # text must not change (a second pipeline run would restart SSA renaming).
+  "$STAGE2" lower-cfg < "$TMP/$name.pipeline.sir" > "$TMP/$name.pipeline.idem.sir" 2>/dev/null || r=1
+  cmp -s "$TMP/$name.pipeline.sir" "$TMP/$name.pipeline.idem.sir" || r=1
+  grep -q '^stella-ir 1 cfg ' "$TMP/$name.pipeline.sir" || r=1
+  if grep -q '= phi {' "$TMP/$name.pipeline.sir"; then r=1; fi
+  report "$r" "pipeline-cfg convert+idempotent $name"
+}
+
+if [ -f "$KIT/input.sir" ]; then
+  pipeline_cfg optimise
+fi
+pipeline_cfg loop
+pipeline_cfg nested
+pipeline_cfg const
+pipeline_cfg cphi
+pipeline_cfg cse
+
 # --- 4. supplied compiler checks -------------------------------------------
 
 if ! docker image inspect "$STELLA_IMAGE" >/dev/null 2>&1; then
@@ -363,6 +424,45 @@ else
       "const.cfg.sir const.sccp-cse.sir const.request.json" \
       "cphi.cfg.sir cphi.sccp-cse.sir cphi.request.json" \
       "cse.cfg.sir cse.sccp-cse.sir cse.request.json"; do
+    set -- $pair
+    want=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$1" --request "$3")
+    got=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$2" --request "$3")
+    report "$([ "$got" = "$want" ] && echo 0 || echo 1)" "behavior match $2 ($got)"
+  done
+
+  # Lower-cfg outputs: structural validity and unchanged behavior.
+  for name in loop nested const cphi cse; do
+    check "ir-check $name.lower" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check "$name.lower.sir"
+  done
+
+  for pair in \
+      "loop.cfg.sir loop.lower.sir loop.request.json" \
+      "nested.cfg.sir nested.lower.sir nested.request.json" \
+      "const.cfg.sir const.lower.sir const.request.json" \
+      "cphi.cfg.sir cphi.lower.sir cphi.request.json" \
+      "cse.cfg.sir cse.lower.sir cse.request.json"; do
+    set -- $pair
+    want=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$1" --request "$3")
+    got=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$2" --request "$3")
+    report "$([ "$got" = "$want" ] && echo 0 || echo 1)" "behavior match $2 ($got)"
+  done
+
+  printf '{"entry":"f","args":[{"i64":"0"}]}\n' > swapcyc.request.json
+  check "ir-check swapcyc.lower" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check swapcyc.lower.sir
+  got_swapcyc=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run swapcyc.lower.sir --request swapcyc.request.json)
+  report "$([ "$got_swapcyc" = '{"events":[],"result":{"i64":"1"}}' ] && echo 0 || echo 1)" "behavior swapcyc.lower ($got_swapcyc)"
+
+  # Pipeline outputs (CFG -> SSA -> sccp/dce/cse -> CFG): structural validity.
+  for name in loop nested const cphi cse; do
+    check "ir-check $name.pipeline" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check "$name.pipeline.sir"
+  done
+
+  for pair in \
+      "loop.cfg.sir loop.pipeline.sir loop.request.json" \
+      "nested.cfg.sir nested.pipeline.sir nested.request.json" \
+      "const.cfg.sir const.pipeline.sir const.request.json" \
+      "cphi.cfg.sir cphi.pipeline.sir cphi.request.json" \
+      "cse.cfg.sir cse.pipeline.sir cse.request.json"; do
     set -- $pair
     want=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$1" --request "$3")
     got=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$2" --request "$3")
