@@ -18,6 +18,7 @@ add_executable(stage2
   src/sccp.cpp
   src/dce.cpp
   src/cse.cpp
+  src/lower_cfg.cpp
 )
 
 target_include_directories(stage2 PRIVATE include)

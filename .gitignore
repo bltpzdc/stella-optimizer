@@ -1,4 +1,5 @@
 build/
+build-asan/
 stella_image.tar
 stage-2/stage-2/input.sir
 stage-2/stage-2/input.interface.json

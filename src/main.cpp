@@ -15,6 +15,7 @@
 #include "stella_opt/cse.hpp"
 #include "stella_opt/dce.hpp"
 #include "stella_opt/ir.hpp"
+#include "stella_opt/lower_cfg.hpp"
 #include "stella_opt/sccp.hpp"
 #include "stella_opt/sir.hpp"
 #include "stella_opt/ssa.hpp"
@@ -87,9 +88,13 @@ int main(int argc, char** argv) {
   } else if (mode == "cse") {
     if (mod.form == stella_ir::Form::Ssa) stella_ir::run_cse(mod);
   } else if (mode == "lower-cfg") {
-    // TODO(5.5): SSA -> CFG (edge copies, critical-edge splitting).
+    if (mod.form == stella_ir::Form::Ssa) stella_ir::lower_cfg(mod);
   } else if (mode == "pipeline-cfg") {
-    // TODO: ssa -> sccp -> cse -> dce -> lower-cfg, or another chosen order.
+    if (mod.form == stella_ir::Form::Cfg) stella_ir::build_ssa(mod);
+    if (mod.form == stella_ir::Form::Ssa) stella_ir::run_sccp(mod);
+    if (mod.form == stella_ir::Form::Ssa) stella_ir::run_dce(mod);
+    if (mod.form == stella_ir::Form::Ssa) stella_ir::run_cse(mod);
+    if (mod.form == stella_ir::Form::Ssa) stella_ir::lower_cfg(mod);
   }
 
   std::cout << stella_ir::print_sir(mod);
