@@ -1,0 +1,17 @@
+stella-ir 1 ssa "stella-ir-base-v1";
+export @g;
+function @g(%a: i64, %b: i64) -> i64 {
+  entry ^e;
+  ^e:
+    [%c: bool] = lt(%a, %b);
+    branch %c, ^x, ^y;
+  ^x:
+    [%p: i64] = mul(%a, %b);
+    jump ^m;
+  ^y:
+    [%q: i64] = mul(%a, %b);
+    jump ^m;
+  ^m:
+    %r: i64 = phi {^x: %p, ^y: %q};
+    return %r;
+}

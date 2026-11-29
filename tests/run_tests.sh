@@ -90,6 +90,7 @@ ssa_convert nested  "$REPO_ROOT/tests/fixtures/nested.cfg.sir"
 ssa_convert const   "$REPO_ROOT/tests/fixtures/const.cfg.sir"
 ssa_convert cphi    "$REPO_ROOT/tests/fixtures/cphi.cfg.sir"
 ssa_convert cse     "$REPO_ROOT/tests/fixtures/cse.cfg.sir"
+ssa_convert merge3  "$REPO_ROOT/tests/fixtures/merge3.cfg.sir"
 
 # --- 3b. sccp conversion (SSA -> SSA) ---------------------------------------
 
@@ -110,6 +111,21 @@ sccp_convert nested
 sccp_convert const
 sccp_convert cphi
 sccp_convert cse
+sccp_convert merge3
+
+# Constant folding must not invent values outside the i64 range: an
+# overflowing add and the min/-1 division survive SCCP unchanged.
+edge_sccp() {
+  local r=0
+  cp "$REPO_ROOT/tests/fixtures/edge.sir" "$TMP/edge.ssa.sir"
+  "$STAGE2" sccp < "$TMP/edge.ssa.sir" > "$TMP/edge.sccp.sir" 2>/dev/null || r=1
+  "$STAGE2" sccp < "$TMP/edge.sccp.sir" > "$TMP/edge.sccp.idem.sir" 2>/dev/null || r=1
+  cmp -s "$TMP/edge.sccp.sir" "$TMP/edge.sccp.idem.sir" || r=1
+  grep -q 'add(9223372036854775807, 1)' "$TMP/edge.sccp.sir" || r=1
+  grep -q 'div(-9223372036854775808, -1)' "$TMP/edge.sccp.sir" || r=1
+  report "$r" "sccp i64 bounds edge"
+}
+edge_sccp
 
 # --- 3c. dce conversion (SSA -> SSA), plain and after sccp -------------------
 
@@ -140,10 +156,12 @@ dce_convert loop
 dce_convert nested
 dce_convert const
 dce_convert cphi
+dce_convert merge3
 sccp_dce_convert loop
 sccp_dce_convert nested
 sccp_dce_convert const
 sccp_dce_convert cphi
+sccp_dce_convert merge3
 
 # DCE must keep instructions that may trap (div/rem) even when dead, and drop
 # pure dead ones: add(1, 2) disappears, div(6, 0) and rem(7, 0) survive.
@@ -158,6 +176,21 @@ deaddiv() {
   report "$r" "dce conservatism deaddiv"
 }
 deaddiv
+
+# A dead dependency cycle (phi <-> add with no live user) is removed
+# entirely, while the live chain to the result survives.
+deadcycle() {
+  local r=0
+  cp "$REPO_ROOT/tests/fixtures/deadcycle.sir" "$TMP/deadcycle.ssa.sir"
+  "$STAGE2" dce < "$TMP/deadcycle.ssa.sir" > "$TMP/deadcycle.dce.sir" 2>/dev/null || r=1
+  "$STAGE2" dce < "$TMP/deadcycle.dce.sir" > "$TMP/deadcycle.dce.idem.sir" 2>/dev/null || r=1
+  cmp -s "$TMP/deadcycle.dce.sir" "$TMP/deadcycle.dce.idem.sir" || r=1
+  grep -q "%r: i64] = add(%x, 1)" "$TMP/deadcycle.dce.sir" || r=1
+  if grep -q '= phi {' "$TMP/deadcycle.dce.sir"; then r=1; fi
+  if grep -q '%b: i64] = add(%a, 1)' "$TMP/deadcycle.dce.sir"; then r=1; fi
+  report "$r" "dce dead cycle deadcycle"
+}
+deadcycle
 
 # --- 3d. cse conversion (SSA -> SSA), plain and after sccp -------------------
 
@@ -189,11 +222,25 @@ cse_convert nested
 cse_convert const
 cse_convert cphi
 cse_convert cse
+cse_convert merge3
 sccp_cse_convert loop
 sccp_cse_convert nested
 sccp_cse_convert const
 sccp_cse_convert cphi
 sccp_cse_convert cse
+sccp_cse_convert merge3
+
+# Equal expressions in sibling branches share no dominator: neither
+# branch's mul may be replaced by a copy of the other's.
+cse_branch() {
+  local r=0
+  cp "$REPO_ROOT/tests/fixtures/cse_branch.sir" "$TMP/cse_branch.ssa.sir"
+  "$STAGE2" cse < "$TMP/cse_branch.ssa.sir" > "$TMP/cse_branch.cse.sir" 2>/dev/null || r=1
+  [ "$(grep -c '= mul(%a, %b)' "$TMP/cse_branch.cse.sir")" -eq 2 ] || r=1
+  if grep -q '= copy(%p)' "$TMP/cse_branch.cse.sir"; then r=1; fi
+  report "$r" "cse sibling branches cse_branch"
+}
+cse_branch
 
 # CSE must never merge side-effecting instructions: every call/run/runtime
 # in the SSA input of the runtime example survives CSE unchanged.
@@ -230,6 +277,7 @@ lower_convert nested
 lower_convert const
 lower_convert cphi
 lower_convert cse
+lower_convert merge3
 
 # The swap-cycle fixture: edge copies with mutually dependent sources must be
 # sequentialized through a temporary, preserving the parallel assignment.
@@ -269,6 +317,7 @@ pipeline_cfg nested
 pipeline_cfg const
 pipeline_cfg cphi
 pipeline_cfg cse
+pipeline_cfg merge3
 
 # --- 4. supplied compiler checks -------------------------------------------
 
@@ -278,6 +327,17 @@ if ! docker image inspect "$STELLA_IMAGE" >/dev/null 2>&1; then
 else
   cd "$TMP"
   cp "$KIT/examples/swap.request.json" "$KIT/examples/runtime.request.json" .
+  printf '{"entry":"sum","args":[{"i64":"5"}]}\n' > loop.request.json
+  printf '{"entry":"find","args":[{"i64":"7"}]}\n' > nested.request.json
+  printf '{"entry":"f","args":[{"i64":"7"}]}\n' > const.request.json
+  printf '{"entry":"g","args":[{"i64":"1"}]}\n' > cphi.request.json
+  printf '{"entry":"h","args":[{"i64":"3"},{"i64":"4"}]}\n' > cse.request.json
+  printf '{"entry":"pick","args":[{"i64":"7"}]}\n' > merge3.request.json
+  printf '{"entry":"pick","args":[{"i64":"3"}]}\n' > merge3.3.request.json
+  printf '{"entry":"pick","args":[{"i64":"20"}]}\n' > merge3.20.request.json
+  printf '{"entry":"f","args":[{"i64":"5"}]}\n' > deadcycle.request.json
+  printf '{"entry":"g","args":[{"i64":"3"},{"i64":"4"}]}\n' > cse_branch.request.json
+  printf '{"entry":"f","args":[{"i64":"0"}]}\n' > edge.request.json
 
   check "ir-check swap"    0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check swap.1.sir
   check "ir-check runtime" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check runtime.1.sir
@@ -329,12 +389,14 @@ else
   check "ir-check nested.sccp" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check nested.sccp.sir
   check "ir-check const.sccp"  0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check const.sccp.sir
   check "ir-check cphi.sccp"   0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check cphi.sccp.sir
+  check "ir-check merge3.sccp" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check merge3.sccp.sir
 
   for pair in \
       "loop.cfg.sir loop.sccp.sir loop.request.json" \
       "nested.cfg.sir nested.sccp.sir nested.request.json" \
       "const.cfg.sir const.sccp.sir const.request.json" \
-      "cphi.cfg.sir cphi.sccp.sir cphi.request.json"; do
+      "cphi.cfg.sir cphi.sccp.sir cphi.request.json" \
+      "merge3.cfg.sir merge3.sccp.sir merge3.request.json"; do
     set -- $pair
     want=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$1" --request "$3")
     got=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$2" --request "$3")
@@ -352,12 +414,14 @@ else
   check "ir-check nested.dce" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check nested.dce.sir
   check "ir-check const.dce"  0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check const.dce.sir
   check "ir-check cphi.dce"   0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check cphi.dce.sir
+  check "ir-check merge3.dce" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check merge3.dce.sir
 
   for pair in \
       "loop.cfg.sir loop.dce.sir loop.request.json" \
       "nested.cfg.sir nested.dce.sir nested.request.json" \
       "const.cfg.sir const.dce.sir const.request.json" \
-      "cphi.cfg.sir cphi.dce.sir cphi.request.json"; do
+      "cphi.cfg.sir cphi.dce.sir cphi.request.json" \
+      "merge3.cfg.sir merge3.dce.sir merge3.request.json"; do
     set -- $pair
     want=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$1" --request "$3")
     got=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$2" --request "$3")
@@ -397,20 +461,20 @@ else
       --interface input.interface.json --request optimise.request.json
   fi
 
-  printf '{"entry":"h","args":[{"i64":"3"},{"i64":"4"}]}\n' > cse.request.json
-
   check "ir-check loop.cse"   0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check loop.cse.sir
   check "ir-check nested.cse" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check nested.cse.sir
   check "ir-check const.cse"  0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check const.cse.sir
   check "ir-check cphi.cse"   0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check cphi.cse.sir
   check "ir-check cse.cse"    0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check cse.cse.sir
+  check "ir-check merge3.cse" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check merge3.cse.sir
 
   for pair in \
       "loop.cfg.sir loop.cse.sir loop.request.json" \
       "nested.cfg.sir nested.cse.sir nested.request.json" \
       "const.cfg.sir const.cse.sir const.request.json" \
       "cphi.cfg.sir cphi.cse.sir cphi.request.json" \
-      "cse.cfg.sir cse.cse.sir cse.request.json"; do
+      "cse.cfg.sir cse.cse.sir cse.request.json" \
+      "merge3.cfg.sir merge3.cse.sir merge3.request.json"; do
     set -- $pair
     want=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$1" --request "$3")
     got=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$2" --request "$3")
@@ -431,7 +495,7 @@ else
   done
 
   # Lower-cfg outputs: structural validity and unchanged behavior.
-  for name in loop nested const cphi cse; do
+  for name in loop nested const cphi cse merge3; do
     check "ir-check $name.lower" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check "$name.lower.sir"
   done
 
@@ -453,7 +517,7 @@ else
   report "$([ "$got_swapcyc" = '{"events":[],"result":{"i64":"1"}}' ] && echo 0 || echo 1)" "behavior swapcyc.lower ($got_swapcyc)"
 
   # Pipeline outputs (CFG -> SSA -> sccp/dce/cse -> CFG): structural validity.
-  for name in loop nested const cphi cse; do
+  for name in loop nested const cphi cse merge3; do
     check "ir-check $name.pipeline" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check "$name.pipeline.sir"
   done
 
@@ -462,7 +526,45 @@ else
       "nested.cfg.sir nested.pipeline.sir nested.request.json" \
       "const.cfg.sir const.pipeline.sir const.request.json" \
       "cphi.cfg.sir cphi.pipeline.sir cphi.request.json" \
-      "cse.cfg.sir cse.pipeline.sir cse.request.json"; do
+      "cse.cfg.sir cse.pipeline.sir cse.request.json" \
+      "merge3.cfg.sir merge3.pipeline.sir merge3.request.json"; do
+    set -- $pair
+    want=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$1" --request "$3")
+    got=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$2" --request "$3")
+    report "$([ "$got" = "$want" ] && echo 0 || echo 1)" "behavior match $2 ($got)"
+  done
+
+  # Three-way merge fixture: structural validity and behavior on every path.
+  check "ir-check merge3.lower" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check merge3.lower.sir
+  check "ir-check merge3.pipeline" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check merge3.pipeline.sir
+  got=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run merge3.lower.sir --request merge3.request.json)
+  report "$([ "$got" = '{"events":[],"result":{"i64":"2"}}' ] && echo 0 || echo 1)" "behavior merge3.lower pick(7) ($got)"
+  got=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run merge3.lower.sir --request merge3.3.request.json)
+  report "$([ "$got" = '{"events":[],"result":{"i64":"1"}}' ] && echo 0 || echo 1)" "behavior merge3.lower pick(3) ($got)"
+  got=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run merge3.lower.sir --request merge3.20.request.json)
+  report "$([ "$got" = '{"events":[],"result":{"i64":"3"}}' ] && echo 0 || echo 1)" "behavior merge3.lower pick(20) ($got)"
+
+  # Dead cycle fixture: the surviving program keeps the live chain only.
+  check "ir-check deadcycle.dce" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check deadcycle.dce.sir
+  for pair in "deadcycle.ssa.sir deadcycle.dce.sir deadcycle.request.json"; do
+    set -- $pair
+    want=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$1" --request "$3")
+    got=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$2" --request "$3")
+    report "$([ "$got" = "$want" ] && echo 0 || echo 1)" "behavior match $2 ($got)"
+  done
+
+  # Sibling-branch CSE fixture: both copies must survive CSE unchanged.
+  check "ir-check cse_branch.cse" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check cse_branch.cse.sir
+  for pair in "cse_branch.ssa.sir cse_branch.cse.sir cse_branch.request.json"; do
+    set -- $pair
+    want=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$1" --request "$3")
+    got=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$2" --request "$3")
+    report "$([ "$got" = "$want" ] && echo 0 || echo 1)" "behavior match $2 ($got)"
+  done
+
+  # i64 bounds fixture: overflowing add and min/-1 div keep their behavior.
+  check "ir-check edge.sccp" 0 env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-check edge.sccp.sir
+  for pair in "edge.ssa.sir edge.sccp.sir edge.request.json"; do
     set -- $pair
     want=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$1" --request "$3")
     got=$(env STELLA_IMAGE="$STELLA_IMAGE" "$STELLA" ir-run "$2" --request "$3")

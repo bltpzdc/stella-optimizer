@@ -1,0 +1,23 @@
+stella-ir 1 cfg "stella-ir-base-v1";
+export @pick;
+function @pick(%a: i64) -> i64 {
+  locals (%c1: bool, %c2: bool, %v: i64);
+  entry ^e;
+  ^e:
+    [%c1: bool] = lt(%a, 10);
+    branch %c1, ^l, ^b;
+  ^l:
+    [%c2: bool] = lt(%a, 5);
+    branch %c2, ^x, ^y;
+  ^x:
+    [%v: i64] = copy(1);
+    jump ^m;
+  ^y:
+    [%v: i64] = copy(2);
+    jump ^m;
+  ^b:
+    [%v: i64] = copy(3);
+    jump ^m;
+  ^m:
+    return %v;
+}
